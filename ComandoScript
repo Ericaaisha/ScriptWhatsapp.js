@@ -1,0 +1,116 @@
+async function enviarScriptRobusto(scriptText, opts = {}) {
+  const {
+    minDelayMs = 10000, // mínimo 10 segundos
+    maxDelayMs = 15000, // máximo 15 segundos
+    extraEnterTries = 2
+  } = opts;
+
+  const lines = scriptText
+    .split(/\r?\n+/)
+    .map(l => l.trim())
+    .filter(l => l);
+
+  const selectors = [
+    '#main div[contenteditable="true"][data-tab="10"]',
+    '#main div[contenteditable="true"][data-tab="6"]',
+    '#main div[contenteditable="true"][role="textbox"]',
+    'div[contenteditable="true"][role="textbox"]',
+    'div[contenteditable="true"]'
+  ];
+
+  function findTextarea() {
+    for (const s of selectors) {
+      const el = document.querySelector(s);
+      if (el) return el;
+    }
+    return null;
+  }
+
+  const textarea = findTextarea();
+  if (!textarea) throw new Error("❌ Nenhuma conversa aberta no WhatsApp.");
+
+  function focusAndPlaceCaretAtEnd(el) {
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  function insertText(el, text) {
+    focusAndPlaceCaretAtEnd(el);
+    try {
+      document.execCommand('insertText', false, text);
+    } catch (e) {
+      const sel = window.getSelection();
+      if (sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        range.insertNode(document.createTextNode(text));
+        range.collapse(false);
+      }
+    }
+    el.dispatchEvent(new InputEvent('input', { bubbles: true }));
+  }
+
+  function pressEnter(el) {
+    ['keydown', 'keypress', 'keyup'].forEach(type => {
+      el.dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter' }));
+    });
+  }
+
+  function findSendButton() {
+    return document.querySelector('[data-testid="send"], button[title="Enviar"], span[data-icon="send"]');
+  }
+
+  let sent = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    console.log(`Enviando [${i + 1}/${lines.length}]:`, line);
+
+    insertText(textarea, line);
+    let sentThisLine = false;
+
+    for (let attempt = 0; attempt < 1 + extraEnterTries; attempt++) {
+      pressEnter(textarea);
+      await new Promise(r => setTimeout(r, 400));
+
+      if (!(textarea.textContent || '').trim()) {
+        sentThisLine = true;
+        break;
+      }
+
+      const sendBtn = findSendButton();
+      if (sendBtn && !sendBtn.disabled) {
+        try {
+          sendBtn.click();
+          await new Promise(r => setTimeout(r, 400));
+          if (!(textarea.textContent || '').trim()) {
+            sentThisLine = true;
+            break;
+          }
+        } catch (e) {}
+      }
+    }
+
+    if (!sentThisLine) {
+      console.warn(`⚠️ Linha ${i + 1} pode não ter sido enviada. Limpando campo pra continuar.`);
+      textarea.textContent = '';
+      textarea.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    } else {
+      sent++;
+    }
+
+    if (i !== lines.length - 1) {
+      const delay = Math.floor(minDelayMs + Math.random() * (maxDelayMs - minDelayMs));
+      console.log(`⏳ Aguardando ${Math.round(delay / 1000)}s antes da próxima...`);
+      await new Promise(r => setTimeout(r, delay));
+    }
+  }
+
+  console.log(`✅ ${sent}/${lines.length} mensagens enviadas.`);
+  return { attempted: lines.length, confirmedSent: sent };
+}
